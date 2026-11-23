@@ -28,7 +28,7 @@ import time
 
 # 助手调用的总时限（秒）。客户端体积与系统负载会让 Electron 冷启动变慢，
 # 实测冷启动可到 50~80 秒，因此不再用「30 秒一刀切」判定失败。
-AUTH_TIMEOUT = 240.0
+AUTH_TIMEOUT = 120.0
 # 首次等待的片长（秒）：超时后不杀进程，按倍数延长等待同一进程。
 # 冷启动的代价已经付过，重启反而要重新付一次，所以宁可继续等。
 AUTH_TIMEOUT_SLICE = 45.0
@@ -316,14 +316,37 @@ def main():
     # 保证无论是终端跑 .py 还是双击 exe，输出结构一致、都能照着做
     if gh_repo and shutil.which("gh") is not None:
         # 明文 token 只作为 stdin 传给 gh，不出现在命令行与进程列表中
+        # gh secret set 不带 --body 时才从 stdin 读取；传 "--body -" 会把
+        # 字面量 "-" 写进 Secret（gh 2.100.0 实测），导致云端 401。
         proc = subprocess.run(
-            ["gh", "secret", "set", "WB_ACCESS_TOKEN", "--repo", gh_repo, "--body", "-"],
+            ["gh", "secret", "set", "WB_ACCESS_TOKEN", "--repo", gh_repo],
             input=token.encode("utf-8"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         if proc.returncode != 0:
             raise SystemExit("写入 GitHub Secret 失败：" + proc.stderr.decode("utf-8", "replace"))
-        print("已写入 GitHub Secret WB_ACCESS_TOKEN（仓库 %s）" % gh_repo)
+
+        # 落库自检：gh 的加密输出 = 明文 + 48 字节（32 字节临时公钥 + 16 字节 MAC）。
+        # 用 --no-store 取回同样的密文长度，若还原出的明文长度与 token 不符，
+        # 说明写入路径又发生了截断，必须当场失败，不能让「假成功」流到云端。
+        verify = subprocess.run(
+            ["gh", "secret", "set", "WB_ACCESS_TOKEN", "--repo", gh_repo, "--no-store"],
+            input=token.encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if verify.returncode == 0:
+            try:
+                blob = base64.b64decode(verify.stdout.decode("ascii", "replace").strip())
+                stored_len = len(blob) - 48
+            except Exception:
+                stored_len = -1
+            if stored_len != len(token):
+                raise SystemExit(
+                    "写入 GitHub Secret 后自检失败：还原明文长度 %d != token 长度 %d，"
+                    "写入路径可能被截断，已中止。" % (stored_len, len(token))
+                )
+
+        print("已写入 GitHub Secret WB_ACCESS_TOKEN（仓库 %s，明文长度自检 %d）" % (gh_repo, len(token)))
         return
 
     if gh_repo:
