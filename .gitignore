@@ -9,3 +9,6 @@ token*.jpg
 build/
 dist/
 *.spec
+
+# 续期状态文件（含令牌元数据，不入库）
+.secret_state.json
