@@ -166,8 +166,41 @@ def find_auth_file():
     return None
 
 
+def _version_key(name):
+    """把版本目录名（如 5.12.2）转成可比较的元组。"""
+    parts = []
+    for seg in name.replace("-", ".").split("."):
+        parts.append(int(seg) if seg.isdigit() else 0)
+    return tuple(parts)
+
+
+def _versioned_runtime(base_dir):
+    """版本化安装布局下，真正的 Electron 运行时是 <base>/versions/<ver>/WorkBuddy-app.exe。
+
+    2026-11-30 客户端升级到 5.12.2 后，顶层 WorkBuddy.exe 变成了启动器 stub：
+    它会打印 activation-log 并直接退出，不认 -e 参数，解密助手拿不到 JSON，
+    表现为「解密助手返回无效结果」。故必须优先选 versions/<ver>/WorkBuddy-app.exe。
+    """
+    versions = os.path.join(base_dir, "versions")
+    if not os.path.isdir(versions):
+        return None
+    try:
+        names = os.listdir(versions)
+    except OSError:
+        return None
+    found = []
+    for name in names:
+        p = os.path.join(versions, name, "WorkBuddy-app.exe")
+        if os.path.isfile(p):
+            found.append((_version_key(name), p))
+    if not found:
+        return None
+    found.sort(key=lambda x: x[0])
+    return found[-1][1]
+
+
 def find_runtime():
-    """定位 WorkBuddy 可执行文件：环境变量 → 常见安装目录 → 注册表。"""
+    """定位 WorkBuddy 可执行文件：环境变量 → 版本化运行时 → 常见安装目录 → 注册表。"""
     override = os.environ.get("WORKBUDDY_EXE")
     if override:
         if os.path.isfile(override):
@@ -175,20 +208,32 @@ def find_runtime():
         raise SystemExit("WORKBUDDY_EXE 指向的文件不存在")
     home = os.path.expanduser("~")
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
-    candidates = [os.path.join(local, "Programs", "WorkBuddy", "WorkBuddy.exe")]
+    bases = [os.path.join(local, "Programs", "WorkBuddy")]
     for name in ("ProgramFiles", "ProgramFiles(x86)"):
         if os.environ.get(name):
-            candidates.append(os.path.join(os.environ[name], "WorkBuddy", "WorkBuddy.exe"))
-    for path in candidates:
-        if os.path.isfile(path):
-            return os.path.abspath(path)
+            bases.append(os.path.join(os.environ[name], "WorkBuddy"))
+    # 版本化布局优先：顶层 exe 只是启动器，助手模式跑不起来
+    for base in bases:
+        found = _versioned_runtime(base)
+        if found:
+            return os.path.abspath(found)
+    # 旧布局：<base>/WorkBuddy.exe 本身就是 Electron 运行时
+    for base in bases:
+        p = os.path.join(base, "WorkBuddy.exe")
+        if os.path.isfile(p):
+            return os.path.abspath(p)
     if sys.platform == "win32":
         found = _registry_runtime()
         if found:
-            return found
+            sibling = _versioned_runtime(os.path.dirname(found))
+            return os.path.abspath(sibling) if sibling else found
     # 兜底：常见非默认安装位置（含本机实测的 D:\WorkBuddy）
     for root in ("C:/", "D:/", "E:/"):
-        p = os.path.join(root, "WorkBuddy", "WorkBuddy.exe")
+        base = os.path.join(root, "WorkBuddy")
+        found = _versioned_runtime(base)
+        if found:
+            return os.path.abspath(found)
+        p = os.path.join(base, "WorkBuddy.exe")
         if os.path.isfile(p):
             return os.path.abspath(p)
     raise SystemExit("未找到 WorkBuddy 客户端，请设置 WORKBUDDY_EXE 环境变量")

@@ -181,6 +181,7 @@ def main():
         "written_len": len(token),
         "repo": repo,
         "verified_at": state.get("verified_at"),
+        "verified_run_id": state.get("verified_run_id"),
     })
     print(json.dumps(info, ensure_ascii=False, indent=2))
 
