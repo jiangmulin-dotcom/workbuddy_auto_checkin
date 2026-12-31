@@ -147,7 +147,17 @@ process.stdin.on('end', () => {
 
 
 def find_auth_file():
-    """按平台探测凭据文件；WORKBUDDY_AUTH_FILE 可覆盖。"""
+    """按平台探测凭据文件；WORKBUDDY_AUTH_FILE 可覆盖。
+
+    注意（2026-12-31 修复）：候选路径不是「第一个存在的」，而是**最新的一个**。
+    旧版客户端把凭据写在 %LOCALAPPDATA%\\CodeBuddyExtension\\Data\\Public\\auth\\，
+    新版客户端（5.12+）改写到 %USERPROFILE%\\.workbuddy\\auth\\。旧路径的文件
+    在客户端升级后不再被改写，会**冻结**在最后写入的那枚令牌上（实测 12-07 后
+    停在 exp=2027-01-04，而新版文件已刷新到 exp=2027-01-25）。
+    若按「存在即返回」取旧文件，续期写进 GitHub Secret 的就是那枚即将过期的
+    冻结令牌，既无法延长期限，还会在真正过期当天导致云端 401。
+    故这里取所有存在候选中 mtime 最新的一个。
+    """
     override = os.environ.get("WORKBUDDY_AUTH_FILE")
     if override:
         return override if os.path.exists(override) else None
@@ -160,10 +170,11 @@ def find_auth_file():
         os.path.join(home, ".config", "workbuddy-desktop.info"),
         os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),
     ]
-    for c in candidates:
-        if os.path.exists(c):
-            return c
-    return None
+    existing = [c for c in candidates if os.path.exists(c)]
+    if not existing:
+        return None
+    # 取最新修改的凭据文件；mtime 相同则保持候选表原有顺序（稳定优先）
+    return max(existing, key=lambda p: (os.path.getmtime(p), -candidates.index(p)))
 
 
 def _version_key(name):
